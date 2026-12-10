@@ -28,6 +28,15 @@ const V = {
       <div class="total-box"><div class="lbl">الفعلي بالبنوك</div><div class="val blue num">${S.fmt(totalActual)}</div></div>
       <div class="total-box"><div class="lbl">غير مفسّر</div><div class="val ${totalUnexp ? 'amber' : 'muted'} num">${S.fmt(totalUnexp)}</div></div>
     </div>`;
+    const today = new Date().toISOString().slice(0, 10);
+    const todayClose = (S.closes || []).find(c => c.date === today);
+    h += `<div class="card"><div class="row"><h3 style="font-size:14px;font-weight:800">🌙 قفل اليوم</h3>
+      <button class="btn btn-gray" style="width:auto;padding:6px 14px;min-height:38px" data-action="close-day">${todayClose ? 'إعادة القفل' : 'أقفل اليوم'}</button></div>
+      ${todayClose
+        ? `<p class="small muted" style="margin-top:6px">أُقفل ${new Date(todayClose.at).toLocaleTimeString('ar-SD', { hour: '2-digit', minute: '2-digit' })} — الخزينة <span class="num">${S.fmt(todayClose.totalTreasury)}</span> · الشخصي <span class="num">${S.fmt(todayClose.totalPersonal)}</span></p>
+        ${todayClose.accounts.filter(ac => ac.diff).map(ac => `<p class="small" style="color:var(--amber);margin:2px 0">⚠️ ${V.esc(ac.name)}: فرق <span class="num">${S.fmt(ac.diff)}</span>${ac.note ? ' — ' + V.esc(ac.note) : ' (بدون تفسير)'}</p>`).join('')}`
+        : '<p class="small muted" style="margin-top:6px">لم يُقفل اليوم بعد — القفل يحفظ لقطة من كل الأرصدة (المتوقع، الفعلي، الفرق) للمراجعة.</p>'}
+    </div>`;
     const open = S.openPending();
     if (open.length) {
       h += `<div class="card" style="border-color:var(--amber)"><div class="row">
@@ -308,6 +317,11 @@ const V = {
         const aw = this.abnormalWarning(f, amt);
         if (aw) { f._abnOk = true; this.pendingSaveMsg = aw; App.render(); return; }
       }
+      if (!f._lockOk && S.meta.lockedUntil && (f.date || '') <= S.meta.lockedUntil) {
+        f._lockOk = true;
+        this.pendingSaveMsg = { title: 'فترة مقفلة', body: 'تاريخ القيد في يوم مقفل (' + S.meta.lockedUntil + ' أو قبله). الأفضل تقيّد في يوم مفتوح — اضغط حفظ مرة ثانية للمتابعة.', kind: 'warn' };
+        App.render(); return;
+      }
       if (f.editOf) {
         await S.editTxn(f.editOf, { make, _editReason: f._editReason || '' });
         App.toast('✏️ تم التعديل (الأصل محفوظ في السجل)');
@@ -468,6 +482,7 @@ const V = {
     let h = `<div class="card"><h3 style="font-size:14px;font-weight:800;margin-bottom:8px">المظهر والأمان</h3>
       <div class="set-row"><span>الوضع الداكن</span><label class="switch"><input type="checkbox" id="set-dark" ${S.meta.darkMode ? 'checked' : ''}><span class="slider"></span></label></div>
       <div class="set-row"><span>قفل التطبيق برمز PIN</span><label class="switch"><input type="checkbox" id="set-pin" ${S.meta.pinEnabled ? 'checked' : ''}><span class="slider"></span></label></div>
+      <p class="small muted">PIN قفل شاشة لهذه الجلسة فقط — يُطلب مرة عند فتح التطبيق. هو مش تشفير: بياناتك تبقى مقروءة على الجهاز نفسه.</p>
       <div class="set-row"><span>العملة</span><input id="set-cur" value="${V.esc(S.meta.currency)}" style="width:90px;padding:6px 10px;text-align:center"></div>
     </div>`;
     h += `<div class="card"><h3 style="font-size:14px;font-weight:800;margin-bottom:8px">البيانات</h3>
@@ -646,6 +661,12 @@ const V = {
     if (v === null) return;
     a.actual = v.trim() === '' ? '' : parseFloat(v) || 0;
     a.actualAt = v.trim() === '' ? null : new Date().toISOString();
+    const x = S.bal.accounts[a.id];
+    const diff = (a.actual === '' || x == null) ? 0 : a.actual - x.treasury - x.personal;
+    if (Math.abs(diff) > 0.001) {
+      const note = prompt('الفرق عن الدفتر: ' + S.fmt(diff) + ' ' + S.meta.currency + ' — فسّره (اختياري):', a.reconNote || '');
+      if (note !== null) a.reconNote = note.trim();
+    } else if (a.reconNote) { a.reconNote = ''; }
     S.updateAccount(a).then(() => { App.toast('✅ حُدّث الفعلي'); App.render(); });
   },
 
@@ -686,6 +707,12 @@ const V = {
   },
 
   bindCommon(root) {
+    root.querySelectorAll('[data-action="close-day"]').forEach(b => b.onclick = async () => {
+      const snap = await Store.closeDay();
+      const bad = snap.accounts.filter(ac => ac.diff);
+      App.toast(bad.length ? ('🌙 أُقفل اليوم — ' + bad.length + ' حساب فيه فرق غير مفسّر') : '🌙 أُقفل اليوم — كل الأرصدة مطابقة');
+      App.render();
+    });
     root.querySelectorAll('[data-action="quick-capture"]').forEach(b => b.onclick = async () => {
       const f = V.ef, S = Store;
       const amt = parseFloat(String(f.amount).replace(/,/g, ''));

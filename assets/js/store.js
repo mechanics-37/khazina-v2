@@ -12,6 +12,7 @@ const Store = {
     this.pending = await dbAll('pending');
     this.meta = (await kvGet('meta')) || { currency: 'ج.س', darkMode: true, pinEnabled: false, pinHash: '' };
     if (!this.meta.currency) this.meta.currency = 'ج.س';
+    this.closes = (await kvGet('dailyCloses')) || [];
     this.recompute();
   },
   recompute() { this.bal = MODEL.computeBalances(this.accounts, this.partners, this.txns); },
@@ -71,6 +72,33 @@ const Store = {
     await dbPut('pending', p);
   },
   openPending() { return this.pending.filter(p => p.status === 'open'); },
+
+  /* ---- F7: قفل اليوم — لقطة منظمة من كل الأرصدة + المصالحة ---- */
+  async closeDay() {
+    this.recompute();
+    const b = this.bal;
+    const accs = this.accounts.filter(a => !a.archived);
+    const snap = {
+      date: new Date().toISOString().slice(0, 10),
+      at: new Date().toISOString(),
+      accounts: accs.map(a => {
+        const x = b.accounts[a.id] || { treasury: 0, personal: 0, actual: null, unexplained: null };
+        return { id: a.id, name: a.name, treasury: x.treasury, personal: x.personal,
+          expected: x.treasury + x.personal, actual: x.actual, diff: x.unexplained, note: a.reconNote || '' };
+      }),
+      totalTreasury: b.totalTreasury,
+      totalPersonal: accs.reduce((sum, a) => sum + (b.accounts[a.id] ? b.accounts[a.id].personal : 0), 0)
+    };
+    this.closes = (this.closes || []).filter(c => c.date !== snap.date);
+    this.closes.unshift(snap);
+    while (this.closes.length > 30) this.closes.pop();
+    await kvSet('dailyCloses', this.closes);
+    /* F10: قفل ناعم للفترة — القيود بتاريخ اليوم المقفل أو قبله تُحذَّر ولا تُمنع */
+    if (!this.meta.lockedUntil || snap.date > this.meta.lockedUntil) {
+      this.meta.lockedUntil = snap.date; await this.saveMeta();
+    }
+    return snap;
+  },
 
   async addPartner(p) { await dbPut('partners', p); this.partners.push(p); this.recompute(); return p; },
   async updatePartner(p) { await dbPut('partners', p); const i = this.partners.findIndex(x => x.id === p.id); if (i >= 0) this.partners[i] = p; this.recompute(); },
