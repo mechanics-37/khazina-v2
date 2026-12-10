@@ -82,13 +82,14 @@ const V = {
   /* ============ الإدخال ============ */
   entryState() {
     if (this.ef) return this.ef;
-    const S = Store;
+    const S = Store, last = S.meta.lastEntry || {};
     const accs = S.accounts.filter(a => !a.archived);
     this.ef = {
-      mtype: 'entry', dir: 'out', accountId: S.selectedAccount !== 'all' ? S.selectedAccount : (accs[0] ? accs[0].id : ''),
-      owner: 't', partnerId: '', toAccount: '', fromPartner: '', toPartner: '', convDir: 't2p',
-      amount: '', category: '', refNo: '', comment: '', reason: '',
-      date: new Date().toISOString().slice(0, 10), err: '', okMsg: ''
+      mtype: 'entry', dir: last.dir || 'out',
+      accountId: S.selectedAccount !== 'all' ? S.selectedAccount : (last.accountId && accs.some(a => a.id === last.accountId) ? last.accountId : (accs[0] ? accs[0].id : '')),
+      owner: last.owner || 't', partnerId: last.partnerId || '', toAccount: '', fromPartner: '', toPartner: '', convDir: 't2p',
+      amount: '', category: last.category || '', refNo: '', comment: '', reason: '',
+      date: new Date().toISOString().slice(0, 10), err: '', okMsg: '', editOf: null
     };
     return this.ef;
   },
@@ -164,9 +165,13 @@ const V = {
         <div class="field"><label>تعليق</label><input id="f-comment" value="${V.esc(f.comment)}"></div>
         <div class="field"><label>التاريخ</label><input id="f-date" type="date" value="${f.date}"></div>
       </div></div>`;
+    if (V.pendingSaveMsg) h += `<div class="err" style="border-color:var(--amber);color:var(--amber);background:rgba(251,191,36,.1)">
+      ⚠️ ${V.esc(V.pendingSaveMsg)}
+      <button class="btn btn-gray" style="margin-top:8px;padding:8px;min-height:40px;font-size:13px" data-action="save-entry">متابعة على أي حال</button></div>`;
+    if (f.editOf) h += `<div class="okbox" style="border-color:var(--blue);color:var(--blue);background:rgba(96,165,250,.1)">وضع التعديل: الحفظ يسجّل عكساً للقيد الأصلي وقيداً جديداً — الأصل يبقى في السجل.</div>`;
     if (f.err) h += `<div class="err">${V.esc(f.err)}</div>`;
     if (f.okMsg) h += `<div class="okbox">${V.esc(f.okMsg)}</div>`;
-    h += `<button class="btn btn-green" data-action="save-entry">حفظ القيد</button>`;
+    h += `<button class="btn btn-green" data-action="save-entry">${f.editOf ? 'حفظ التعديل' : 'حفظ القيد'}</button>`;
     return h;
   },
   preview() {
@@ -179,7 +184,7 @@ const V = {
       if (f.mtype === 'entry') t = MODEL.buildEntry(Object.assign({}, base, { accountId: f.accountId, owner: f.owner, dir: f.dir, partnerId: f.partnerId, category: f.category, refNo: f.refNo }), S.accounts, S.partners);
       else if (f.mtype === 'acct') { if (!f.toAccount) return ''; t = MODEL.buildAcctTransfer(Object.assign({}, base, { from: f.accountId, to: f.toAccount, owner: f.owner }), S.accounts, S.bal); }
       else if (f.mtype === 'partner') { if (!f.fromPartner || !f.toPartner) return ''; t = MODEL.buildPartnerTransfer(Object.assign({}, base, { accountId: f.accountId, fromPartner: f.fromPartner, toPartner: f.toPartner }), S.accounts, S.partners); }
-      else t = MODEL.buildConversion(Object.assign({}, base, { accountId: f.accountId, dir: f.convDir, reason: f.reason || 'معاينة' }), S.accounts);
+      else t = MODEL.buildConversion(Object.assign({}, base, { accountId: f.accountId, dir: f.convDir, reason: f.reason || 'معاينة' }), S.accounts, S.bal);
       const after = MODEL.computeBalances(S.accounts, S.partners, S.txns.concat([t]));
       const row = (lbl, before, aft, cls) => `<div class="pr"><span class="muted">${lbl}</span>
         <span><span class="num muted">${S.fmt(before)}</span> ← <span class="num ${cls}" style="font-weight:800">${S.fmt(aft)}</span></span></div>`;
@@ -204,6 +209,13 @@ const V = {
   bindEntry(root) {
     const f = this.ef, S = Store;
     const rerender = () => App.render();
+    /* Enter يحفظ */
+    root.onkeydown = e => {
+      if (e.key === 'Enter' && e.target.tagName !== 'TEXTAREA') { e.preventDefault(); V.saveEntry(); }
+    };
+    /* التركيز على المبلغ دائماً */
+    const amtEl = root.querySelector('#f-amount');
+    if (amtEl && !f.err) setTimeout(() => amtEl.focus(), 50);
     root.querySelectorAll('#mtypes button').forEach(b => b.onclick = () => { f.mtype = b.dataset.mtype; f.err = ''; f.okMsg = ''; rerender(); });
     root.querySelectorAll('#f-account button').forEach(b => b.onclick = () => { f.accountId = b.dataset.acc; f.err = ''; rerender(); });
     root.querySelectorAll('#f-dir button').forEach(b => b.onclick = () => { f.dir = b.dataset.dir; rerender(); });
@@ -222,7 +234,7 @@ const V = {
     });
     const amtInp = root.querySelector('#f-amount');
     if (amtInp) amtInp.oninput = () => { f.amount = amtInp.value.replace(/[^0-9.]/g, ''); const pv = root.querySelector('#preview'); if (pv) pv.innerHTML = V.preview(); };
-    const bind = (id, key, rerend) => { const el = root.querySelector(id); if (el) el.oninput = () => { f[key] = el.value; if (rerend) rerender(); else { const pv = root.querySelector('#preview'); if (pv) pv.innerHTML = V.preview(); } }; };
+    const bind = (id, key, rerend) => { const el = root.querySelector(id); if (el) el.oninput = () => { f[key] = el.value; V.pendingSaveMsg = ''; if (rerend) rerender(); else { const pv = root.querySelector('#preview'); if (pv) pv.innerHTML = V.preview(); } }; };
     bind('#f-category', 'category'); bind('#f-ref', 'refNo'); bind('#f-comment', 'comment');
     bind('#f-reason', 'reason');
     const dt = root.querySelector('#f-date'); if (dt) dt.onchange = () => { f.date = dt.value; };
@@ -232,6 +244,31 @@ const V = {
     });
     root.querySelectorAll('[data-action="save-entry"]').forEach(b => b.onclick = () => V.saveEntry());
   },
+  /* تحذير التكرار الذكي: نفس الشريك + المبلغ + اليوم، أو رقم مرجع مكرر */
+  dupWarning(f, amt) {
+    const day = f.date;
+    const list = Store.txns.filter(t => t.kind === 'entry' && !this.isVoided(t.id));
+    if (f.mtype === 'entry' && f.owner === 't' && f.partnerId) {
+      const same = list.find(t => t.partnerId === f.partnerId && t.amount === amt && (t.date || '').slice(0, 10) === day);
+      if (same) return 'نفس المبلغ لنفس الشريك سُجّل اليوم — متابعة؟';
+    }
+    if (f.refNo && f.refNo.trim()) {
+      const rep = list.find(t => t.refNo && t.refNo.trim() === f.refNo.trim());
+      if (rep) return 'رقم المرجع ' + f.refNo.trim() + ' مكرر — متابعة؟';
+    }
+    return '';
+  },
+  /* تحذير مبلغ غير معتاد: أعلى من 3 أضعاف أكبر قيد سابق لهذا الشريك */
+  abnormalWarning(f, amt) {
+    if (f.mtype !== 'entry' || f.owner !== 't' || !f.partnerId) return '';
+    const hist = Store.txns.filter(t => t.kind === 'entry' && t.partnerId === f.partnerId && !this.isVoided(t.id)).map(t => t.amount);
+    if (hist.length < 3) return '';
+    const mx = Math.max.apply(null, hist);
+    if (amt > mx * 3) return 'المبلغ أكبر من المعتاد لهذا الشريك (' + Store.fmt(mx) + ') — متابعة؟';
+    return '';
+  },
+  isVoided(id) { return Store.txns.some(t => (t.kind === 'void' || t.kind === 'reversal') && t.of === id); },
+
   async saveEntry() {
     const f = this.ef, S = Store;
     const amt = parseFloat(String(f.amount).replace(/,/g, ''));
@@ -239,24 +276,54 @@ const V = {
     try {
       if (!amt || amt <= 0) throw new Error('أدخل المبلغ أولاً');
       const dateISO = (f.date || new Date().toISOString().slice(0, 10)) + 'T12:00:00.000Z';
-      const base = { amount: amt, date: dateISO, seq: S.nextSeq(), comment: f.comment };
-      let t;
-      if (f.mtype === 'entry') t = MODEL.buildEntry(Object.assign({}, base, { accountId: f.accountId, owner: f.owner, dir: f.dir, partnerId: f.partnerId, category: f.category, refNo: f.refNo }), S.accounts, S.partners);
-      else if (f.mtype === 'acct') t = MODEL.buildAcctTransfer(Object.assign({}, base, { from: f.accountId, to: f.toAccount, owner: f.owner }), S.accounts, S.bal);
-      else if (f.mtype === 'partner') t = MODEL.buildPartnerTransfer(Object.assign({}, base, { accountId: f.accountId, fromPartner: f.fromPartner, toPartner: f.toPartner }), S.accounts, S.partners);
-      else t = MODEL.buildConversion(Object.assign({}, base, { accountId: f.accountId, dir: f.convDir, reason: f.reason }), S.accounts);
-      await S.addTxn(t);
-      const savedPartner = f.partnerId;
+      const base = { amount: amt, date: dateISO, comment: f.comment };
+      const make = (seq) => {
+        const b = Object.assign({}, base, { seq });
+        if (f.mtype === 'entry') return MODEL.buildEntry(Object.assign(b, { accountId: f.accountId, owner: f.owner, dir: f.dir, partnerId: f.partnerId, category: f.category, refNo: f.refNo }), S.accounts, S.partners);
+        if (f.mtype === 'acct') return MODEL.buildAcctTransfer(Object.assign(b, { from: f.accountId, to: f.toAccount, owner: f.owner }), S.accounts, S.bal);
+        if (f.mtype === 'partner') return MODEL.buildPartnerTransfer(Object.assign(b, { accountId: f.accountId, fromPartner: f.fromPartner, toPartner: f.toPartner }), S.accounts, S.partners);
+        return MODEL.buildConversion(Object.assign(b, { accountId: f.accountId, dir: f.convDir, reason: f.reason }), S.accounts, S.bal);
+      };
+      /* التحقق أولاً */
+      make(S.nextSeq());
+      if (!f._dupOk) {
+        const dw = this.dupWarning(f, amt);
+        if (dw) { f._dupOk = true; f.err = ''; f.okMsg = ''; this.pendingSaveMsg = dw; App.render(); return; }
+      }
+      if (!f._abnOk) {
+        const aw = this.abnormalWarning(f, amt);
+        if (aw) { f._abnOk = true; this.pendingSaveMsg = aw; App.render(); return; }
+      }
+      if (f.editOf) {
+        await S.editTxn(f.editOf, { make, _editReason: f._editReason || '' });
+        App.toast('✏️ تم التعديل (الأصل محفوظ في السجل)');
+      } else {
+        await S.addTxn(make(S.nextSeq()));
+        App.toast('✅ تم حفظ القيد');
+      }
+      /* قيم لاصقة: تبقى للقيد التالي */
+      S.meta.lastEntry = { dir: f.dir, accountId: f.accountId, owner: f.owner, partnerId: f.partnerId, category: f.category };
+      S.saveMeta();
       this.ef = null;
-      App.toast('✅ تم حفظ القيد');
       App.render();
     } catch (e) { f.err = e.message; App.render(); }
+  },
+  startEdit(id) {
+    const t = Store.txns.find(x => x.id === id);
+    if (!t || t.kind !== 'entry') { App.toast('التعديل متاح للقيود العادية فقط'); return; }
+    this.ef = {
+      mtype: 'entry', dir: t.dir, accountId: t.accountId, owner: t.owner, partnerId: t.partnerId || '',
+      toAccount: '', fromPartner: '', toPartner: '', convDir: 't2p',
+      amount: String(t.amount), category: t.category || '', refNo: t.refNo || '', comment: t.comment || '',
+      reason: '', date: (t.date || '').slice(0, 10), err: '', okMsg: '', editOf: id, _editReason: ''
+    };
+    App.go('entry');
   },
 
   /* ============ السجل ============ */
   ledger() {
     const S = Store, f = this.lf, cur = S.meta.currency;
-    const kindName = { entry: 'قيد', acct: 'بين حساباتي', partner: 'بين الشركاء', conv: 'خزينة↔شخصي' };
+    const kindName = { entry: 'قيد', acct: 'بين حساباتي', partner: 'بين الشركاء', conv: 'خزينة↔شخصي', void: 'إلغاء', reversal: 'عكس تعديل' };
     let h = `<div class="filters">
       <select id="lf-account"><option value="all">كل الحسابات</option>${S.accounts.map(a => `<option value="${a.id}" ${f.account === a.id ? 'selected' : ''}>${V.esc(a.name)}</option>`).join('')}</select>
       <select id="lf-kind"><option value="all">كل الأنواع</option>${Object.keys(kindName).map(k => `<option value="${k}" ${f.kind === k ? 'selected' : ''}>${kindName[k]}</option>`).join('')}</select>
@@ -289,14 +356,25 @@ const V = {
         title = (t.dir === 't2p' ? 'إخراج من الخزينة' : 'تمويل الخزينة') + (t.reason ? ' · ' + V.esc(t.reason) : '');
         amountCls += ' amber';
       }
+      if (t.kind === 'void' || t.kind === 'reversal') {
+        h += `<div class="tx-card" style="opacity:.75;border-style:dashed">
+          <div class="tx-top"><span class="pill pill-gray">${t.kind === 'void' ? 'إلغاء' : 'عكس تعديل'}</span>
+            <span class="small muted">${V.esc(t.comment || '')}${t.reason ? ' — السبب: ' + V.esc(t.reason) : ''}</span>
+            <span class="tx-amount num muted">${S.fmt(t.amount)}</span></div>
+          <div class="tx-meta"><span>🕒 ${V.esc((t.createdAt || '').slice(0, 16).replace('T', ' '))}</span></div>
+        </div>`;
+        return;
+      }
+      const wasVoided = V.isVoided(t.id);
       const accLabel = t.kind === 'acct' ? '' : V.esc(S.accName(t.accountId));
-      h += `<div class="tx-card">
+      h += `<div class="tx-card" ${wasVoided ? 'style="opacity:.55;text-decoration:line-through"' : ''}>
         <div class="tx-top">${badge}<span class="small" style="font-weight:700">${title}</span>
           <span class="tx-amount ${amountCls}">${amountSign} ${S.fmt(amount)}</span></div>
         <div class="tx-meta">${accLabel ? `<span>🏦 ${accLabel}</span>` : ''}
           ${t.refNo ? `<span>🔢 ${V.esc(t.refNo)}</span>` : ''}
           ${t.comment ? `<span>💬 ${V.esc(t.comment)}</span>` : ''}
-          <button class="small" style="color:var(--red);margin-right:auto" data-del="${t.id}">حذف</button></div>
+          ${!wasVoided && t.kind === 'entry' ? `<button class="small" style="color:var(--blue)" data-edit="${t.id}">تعديل</button>` : ''}
+          ${!wasVoided ? `<button class="small" style="color:var(--red);${t.kind === 'entry' ? '' : 'margin-right:auto'}" data-del="${t.id}">إلغاء</button>` : '<span class="small muted" style="margin-right:auto">ملغي</span>'}</div>
       </div>`;
     });
     if (list.length > 300) h += `<p class="small muted" style="text-align:center">تظهر أحدث 300 قيد من ${list.length} — استخدم الفلاتر</p>`;
@@ -310,9 +388,11 @@ const V = {
     s('#lf-partner').onchange = e => { f.partner = e.target.value; App.render(); };
     s('#lf-q').oninput = e => { f.q = e.target.value; App.render(); };
     root.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
-      if (!confirm('حذف هذا القيد نهائياً؟')) return;
-      await Store.deleteTxn(b.dataset.del); App.toast('🗑️ تم الحذف'); App.render();
+      const reason = prompt('سبب الإلغاء (يُسجّل في سجل التدقيق):', '');
+      if (reason === null) return;
+      await Store.deleteTxn(b.dataset.del, reason); App.toast('🚫 أُلغي القيد (يبقى أثره في السجل)'); App.render();
     });
+    root.querySelectorAll('[data-edit]').forEach(b => b.onclick = () => V.startEdit(b.dataset.edit));
   },
 
   /* ============ لوحة المعلومات ============ */
@@ -383,6 +463,13 @@ const V = {
       <div class="set-row"><span>نسخة احتياطية JSON</span><button class="btn btn-gray" style="width:auto;padding:8px 16px;min-height:40px" data-action="backup">تنزيل</button></div>
       <div class="set-row"><span>استعادة من ملف (JSON نسخة v2 أو دفتر قديم)</span>
         <label class="btn btn-gray" style="width:auto;padding:8px 16px;min-height:40px;margin:0">اختيار ملف<input type="file" id="restore-file" accept=".json,application/json" class="hidden"></label></div>
+    </div>`;
+    const audit = S.txns.filter(t => t.kind === 'void' || t.kind === 'reversal').sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')).slice(0, 20);
+    h += `<div class="card"><h3 style="font-size:14px;font-weight:800;margin-bottom:8px">سجل التدقيق (الإلغاءات والتعديلات)</h3>
+      ${audit.length ? audit.map(t => `<div class="set-row"><div class="small">
+        <b>${t.kind === 'void' ? '🚫 إلغاء' : '↩️ عكس تعديل'}</b> ${V.esc(t.comment || '')}<br>
+        <span class="muted">${V.esc((t.createdAt || '').slice(0, 16).replace('T', ' '))} · ${V.esc(t.enteredBy || '')}${t.reason ? ' · السبب: ' + V.esc(t.reason) : ''}</span></div></div>`).join('')
+      : '<p class="small muted">لا إلغاءات أو تعديلات بعد — كل تغيير مستقبلي يظهر هنا.</p>'}
     </div>`;
     h += `<div class="card"><div class="row"><h3 style="font-size:14px;font-weight:800">الحسابات</h3>
       <button class="btn btn-gray" style="width:auto;padding:6px 14px;min-height:38px" data-action="add-account">+ حساب</button></div>

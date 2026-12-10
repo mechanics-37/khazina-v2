@@ -1,6 +1,6 @@
 /* خزينة الشركاء v2 — عامل الخدمة: عمل كامل دون إنترنت */
 'use strict';
-const CACHE = 'khazina-v2-1';
+const CACHE = 'khazina-v2-2';
 const ASSETS = [
   './', './index.html', './manifest.webmanifest',
   './assets/css/app.css', './assets/css/fonts.css',

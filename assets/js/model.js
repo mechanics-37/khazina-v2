@@ -9,6 +9,9 @@
 
   /* ---------- إعادة تشغيل القيود: أرصدة كل حساب + حصص الشركاء ---------- */
   function computeBalances(accounts, partners, txns) {
+    /* أحداث الإلغاء/العكس تستبعد أهدافها من الأرصدة ولا تُحسب هي نفسها */
+    const voided = {};
+    txns.forEach(t => { if ((t.kind === 'void' || t.kind === 'reversal') && t.of) voided[t.of] = true; });
     const A = {};
     accounts.forEach(a => {
       /* رصيد الخزينة الافتتاحي = الحصة الافتتاحية الحرّة + مجموع أرصدة الشركاء الافتتاحية */
@@ -24,6 +27,7 @@
 
     const sorted = txns.slice().sort((x, y) => (x.date || '').localeCompare(y.date || '') || (x.seq || 0) - (y.seq || 0));
     sorted.forEach(t => {
+      if (voided[t.id] || t.kind === 'void' || t.kind === 'reversal') return;
       const amt = num(t.amount); if (amt <= 0) return;
       if (t.kind === 'entry') {
         const a = A[t.accountId]; if (!a) return;
@@ -57,6 +61,11 @@
         a.txCount++;
         if (t.dir === 't2p') { a.treasury -= amt; a.personal += amt; }
         else { a.personal -= amt; a.treasury += amt; }
+        /* التحويل يغيّر حصص الشركاء تناسبياً حتى يبقى مجموع الحصص = الخزينة دائماً */
+        const alloc = t.alloc || {};
+        Object.keys(alloc).forEach(pid => {
+          addP(a, pid, t.dir === 't2p' ? -num(alloc[pid]) : num(alloc[pid]));
+        });
       }
     });
 
@@ -96,7 +105,7 @@
     return { id: uid('tx'), seq: o.seq, kind: 'entry', accountId: o.accountId, owner, dir: o.dir,
       partnerId: owner === 't' ? o.partnerId : null, amount: round2(o.amount),
       category: o.category || '', refNo: o.refNo || '', comment: o.comment || '',
-      date: o.date, createdAt: new Date().toISOString() };
+      date: o.date, recordedAt: o.date, createdAt: new Date().toISOString(), enteredBy: o.enteredBy || 'owner' };
   }
   function buildAcctTransfer(o, accounts, balances) {
     need(o.from && o.to && o.from !== o.to, 'حسابا المصدر والوجهة مطلوبان ومختلفان');
@@ -104,20 +113,10 @@
     need(o.amount > 0, 'المبلغ يجب أن يكون أكبر من صفر');
     const owner = o.owner === 'p' ? 'p' : 't';
     let alloc = null;
-    if (owner === 't') {
-      const src = balances.accounts[o.from];
-      const sh = src.partnerShares, total = Object.values(sh).reduce((s, v) => s + Math.max(0, v), 0);
-      alloc = {};
-      if (total > 0) {
-        let acc = 0; const ids = Object.keys(sh).filter(k => sh[k] > 0);
-        ids.forEach((pid, i) => {
-          if (i === ids.length - 1) alloc[pid] = round2(o.amount - acc);
-          else { alloc[pid] = round2(o.amount * sh[pid] / total); acc += alloc[pid]; }
-        });
-      }
-    }
+    if (owner === 't' && balances && balances.accounts[o.from]) alloc = proRata(balances.accounts[o.from].partnerShares, o.amount);
     return { id: uid('tx'), seq: o.seq, kind: 'acct', from: o.from, to: o.to, owner,
-      amount: round2(o.amount), alloc, date: o.date, comment: o.comment || '', createdAt: new Date().toISOString() };
+      amount: round2(o.amount), alloc, date: o.date, comment: o.comment || '',
+      recordedAt: o.date, createdAt: new Date().toISOString(), enteredBy: o.enteredBy || 'owner' };
   }
   function buildPartnerTransfer(o, accounts, partners) {
     need(o.accountId && accounts.some(a => a.id === o.accountId), 'الحساب مطلوب');
@@ -126,18 +125,69 @@
     need(o.amount > 0, 'المبلغ يجب أن يكون أكبر من صفر');
     return { id: uid('tx'), seq: o.seq, kind: 'partner', accountId: o.accountId,
       fromPartner: o.fromPartner, toPartner: o.toPartner, amount: round2(o.amount),
-      date: o.date, comment: o.comment || '', createdAt: new Date().toISOString() };
+      date: o.date, comment: o.comment || '', recordedAt: o.date, createdAt: new Date().toISOString(), enteredBy: o.enteredBy || 'owner' };
   }
-  function buildConversion(o, accounts) {
+  function proRata(shares, amount) {
+    const sh = shares || {};
+    const total = Object.values(sh).reduce((s, v) => s + Math.max(0, v), 0);
+    const alloc = {};
+    if (total <= 0) return alloc;
+    let acc = 0; const ids = Object.keys(sh).filter(k => sh[k] > 0);
+    ids.forEach((pid, i) => {
+      if (i === ids.length - 1) alloc[pid] = round2(amount - acc);
+      else { alloc[pid] = round2(amount * sh[pid] / total); acc += alloc[pid]; }
+    });
+    return alloc;
+  }
+  function buildConversion(o, accounts, balances) {
     need(o.accountId && accounts.some(a => a.id === o.accountId), 'الحساب مطلوب');
+    need(balances && balances.accounts && balances.accounts[o.accountId], 'الأرصدة الحالية مطلوبة للتوزيع التناسبي');
     need(o.amount > 0, 'المبلغ يجب أن يكون أكبر من صفر');
     need(o.dir === 't2p' || o.dir === 'p2t', 'الاتجاه مطلوب');
     need(o.reason && String(o.reason).trim(), 'السبب إجباري لتحويل الخزينة والشخصي');
+    let alloc = null;
+    if (balances && balances.accounts[o.accountId]) alloc = proRata(balances.accounts[o.accountId].partnerShares, o.amount);
     return { id: uid('tx'), seq: o.seq, kind: 'conv', accountId: o.accountId, dir: o.dir,
-      amount: round2(o.amount), reason: String(o.reason).trim(), date: o.date,
-      comment: o.comment || '', createdAt: new Date().toISOString() };
+      amount: round2(o.amount), reason: String(o.reason).trim(), date: o.date, alloc,
+      comment: o.comment || '', recordedAt: o.date, createdAt: new Date().toISOString(), enteredBy: o.enteredBy || 'owner' };
   }
   const round2 = n => Math.round(n * 100) / 100;
+
+  /* تعديل = حدث عكس + حدث جديد؛ حذف = حدث إلغاء. لا كتابة فوق القيود أبداً */
+  function buildReversal(oldTxn, o) {
+    need(oldTxn && oldTxn.id, 'القيد الأصلي مطلوب');
+    return { id: uid('tx'), seq: o.seq, kind: 'reversal', of: oldTxn.id, amount: num(oldTxn.amount),
+      date: o.date || new Date().toISOString(), reason: (o.reason || '').trim(),
+      comment: 'عكس: ' + describe(oldTxn), recordedAt: o.date || new Date().toISOString(),
+      createdAt: new Date().toISOString(), enteredBy: o.enteredBy || 'owner' };
+  }
+  function buildVoid(oldTxn, o) {
+    need(oldTxn && oldTxn.id, 'القيد الأصلي مطلوب');
+    return { id: uid('tx'), seq: o.seq, kind: 'void', of: oldTxn.id, amount: num(oldTxn.amount),
+      date: new Date().toISOString(), reason: (o.reason || '').trim(),
+      comment: 'إلغاء: ' + describe(oldTxn), recordedAt: new Date().toISOString(),
+      createdAt: new Date().toISOString(), enteredBy: o.enteredBy || 'owner' };
+  }
+  function describe(t) {
+    if (!t) return '';
+    if (t.kind === 'entry') return (t.dir === 'in' ? 'وارد' : 'صرف') + ' ' + t.amount;
+    if (t.kind === 'acct') return 'نقل بين حسابين ' + t.amount;
+    if (t.kind === 'partner') return 'تحويل بين شريكين ' + t.amount;
+    if (t.kind === 'conv') return 'تحويل خزينة/شخصي ' + t.amount;
+    return t.kind + ' ' + t.amount;
+  }
+  /* فحص السلامة: خزينة كل حساب = مجموع الحصص + الرصيد الافتتاحي الحر */
+  function checkIntegrity(accounts, partners, txns) {
+    const b = computeBalances(accounts, partners, txns);
+    const bad = [];
+    accounts.forEach(a => {
+      const x = b.accounts[a.id];
+      const sharesSum = Object.values(x.partnerShares).reduce((s, v) => s + v, 0);
+      const drift = round2(x.treasury - sharesSum - num(a.openT));
+      if (Math.abs(drift) > 0.01) bad.push({ account: a.name, drift });
+    });
+    return { ok: bad.length === 0, bad };
+  }
 
   /* ---------- استيراد دفتر fndm الحالي كحساب واحد ---------- */
   function migrateV1(old) {
@@ -156,17 +206,21 @@
       actual: (old.meta && old.meta.actualBankBalance) || '', actualAt: null
     };
     let seq = 1;
+    const now = new Date().toISOString();
     const txns = [];
     old.transactions.slice().sort((a, b) => (a.date || '').localeCompare(b.date || '')).forEach(t => {
       const amt = num(t.amount); if (amt <= 0) return;
       if (t.type === 'in' || t.type === 'out') {
-        txns.push({ id: 'm_' + (t.id || seq), seq: seq++, kind: 'entry', accountId: account.id,
+        txns.push({ id: t.id || uid('tx'), seq: seq++, kind: 'entry', accountId: account.id,
           owner: 't', dir: t.type, partnerId: t.groupId, amount: amt, category: t.category || '',
-          refNo: t.refNo || '', comment: t.comment || '', date: t.date, createdAt: t.date });
+          refNo: t.refNo || '', comment: t.comment || '', date: t.date,
+          recordedAt: t.date, createdAt: t.date, enteredBy: 'owner',
+          imported: true, importSource: 'fndm-v1', importedAt: now });
       } else if (t.type === 'transfer') {
-        txns.push({ id: 'm_' + (t.id || seq), seq: seq++, kind: 'partner', accountId: account.id,
+        txns.push({ id: t.id || uid('tx'), seq: seq++, kind: 'partner', accountId: account.id,
           fromPartner: t.fromGroupId, toPartner: t.toGroupId, amount: amt,
-          date: t.date, comment: t.comment || '', createdAt: t.date });
+          date: t.date, comment: t.comment || '', recordedAt: t.date, createdAt: t.date,
+          enteredBy: 'owner', imported: true, importSource: 'fndm-v1', importedAt: now });
       }
     });
     /* فحص ما بعد الاستيراد: الأرصدة والعدّ قبل/بعد */
@@ -191,5 +245,5 @@
     };
   }
 
-  return { computeBalances, buildEntry, buildAcctTransfer, buildPartnerTransfer, buildConversion, migrateV1, num, round2, uid };
+  return { computeBalances, buildEntry, buildAcctTransfer, buildPartnerTransfer, buildConversion, buildReversal, buildVoid, checkIntegrity, describe, migrateV1, num, round2, uid };
 });
