@@ -25,12 +25,12 @@ const Store = {
   partnerName(id) { const p = this.partners.find(x => x.id === id); return p ? p.name : '—'; },
 
   /* ---- عمليات (كلها ذرّية عبر db) — لا حذف ولا كتابة فوق: عكس/إلغاء فقط ---- */
-  async addTxn(t) { await dbPut('txns', t); this.txns.push(t); this.recompute(); return t; },
+  async addTxn(t) { await dbPut('txns', t); this.txns.push(t); this.recompute(); if (window.SyncModule) SyncModule.notifyChange(); return t; },
   async deleteTxn(id, reason) {
     const old = this.txns.find(t => t.id === id);
     if (!old) return;
     const v = MODEL.buildVoid(old, { seq: this.nextSeq(), reason: reason || '' });
-    await dbPut('txns', v); this.txns.push(v); this.recompute(); return v;
+    await dbPut('txns', v); this.txns.push(v); this.recompute(); if (window.SyncModule) SyncModule.notifyChange(); return v;
   },
   async editTxn(id, buildNew) {
     const old = this.txns.find(t => t.id === id);
@@ -39,7 +39,7 @@ const Store = {
     const rev = MODEL.buildReversal(old, { seq, reason: buildNew._editReason || '' });
     const fresh = buildNew.make(seq + 1);
     await dbAtomic(['txns'], t => { t.objectStore('txns').put(rev); t.objectStore('txns').put(fresh); });
-    this.txns.push(rev, fresh); this.recompute(); return fresh;
+    this.txns.push(rev, fresh); this.recompute(); if (window.SyncModule) SyncModule.notifyChange(); return fresh;
   },
   /* نسخة احتياطية تلقائية قبل أي استبدال/استيراد (آخر 3) */
   async autoBackup(why) {

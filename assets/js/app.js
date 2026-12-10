@@ -3,6 +3,7 @@
 const App = {
   async boot() {
     await Store.init();
+    SyncModule.start();
     this.applyTheme();
     const hash = location.hash.replace('#/', '');
     if (['home', 'entry', 'ledger', 'dash', 'settings'].includes(hash)) Store.currentView = hash;

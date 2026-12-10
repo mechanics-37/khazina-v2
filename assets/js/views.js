@@ -479,6 +479,21 @@ const V = {
       <div class="set-row"><span>استعادة من ملف (JSON نسخة v2 أو دفتر قديم)</span>
         <label class="btn btn-gray" style="width:auto;padding:8px 16px;min-height:40px;margin:0">اختيار ملف<input type="file" id="restore-file" accept=".json,application/json" class="hidden"></label></div>
     </div>`;
+    const sc = SyncModule.cfg();
+    h += `<div class="card"><h3 style="font-size:14px;font-weight:800;margin-bottom:8px">☁️ المزامنة بين جهازين</h3>
+      <p class="small muted" style="margin-bottom:8px">${V.esc(SyncModule.statusLine())}</p>
+      ${sc.enabled ? `
+      <div class="set-row"><span>مفتاح المزامنة</span><button class="btn btn-gray" style="width:auto;padding:8px 14px;min-height:38px" data-action="sync-show-key">عرض/نسخ</button></div>
+      <div id="sync-key-box" class="hidden" style="margin-bottom:8px"></div>
+      <div class="set-row"><span>مزامنة الآن</span><button class="btn btn-green" style="width:auto;padding:8px 16px;min-height:38px" data-action="sync-now">زامن</button></div>
+      <div class="set-row"><span>إيقاف المزامنة على هذا الجهاز</span><button class="btn btn-gray" style="width:auto;padding:8px 14px;min-height:38px" data-action="sync-disable">إيقاف</button></div>`
+      : `
+      <p class="small">جهازك الحالي يعمل لوحده. عشان تزامن مع جهاز ثاني (موبايل + كمبيوتر مثلاً): فعّل المزامنة هنا، وبعدين أدخل نفس المفتاح في الجهاز الثاني.</p>
+      <button class="btn btn-green" data-action="sync-enable" style="margin-top:8px">تفعيل المزامنة (مفتاح جديد)</button>
+      <div class="field" style="margin-top:10px"><label>عندك مفتاح من جهاز آخر؟ أدخله هنا</label><input id="sync-link-key" placeholder="مفتاح المزامنة"></div>
+      <button class="btn btn-gray" data-action="sync-link">ربط بالمفتاح</button>`}
+      <p class="small muted" style="margin-top:8px">⚠️ المفتاح هو وسيلة الوصول الوحيدة: فقدانه يعني فقدان النسخة السحابية وما تقدر تسترجعها. أي شخص مع المفتاح يشوف بياناتك. المزامنة تغطي قيود الدفتر فقط — صندوق الالتقاط محلي في كل جهاز.</p>
+    </div>`;
     const audit = S.txns.filter(t => t.kind === 'void' || t.kind === 'reversal').sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')).slice(0, 20);
     h += `<div class="card"><h3 style="font-size:14px;font-weight:800;margin-bottom:8px">سجل التدقيق (الإلغاءات والتعديلات)</h3>
       ${audit.length ? audit.map(t => `<div class="set-row"><div class="small">
@@ -528,6 +543,50 @@ const V = {
       const split = v => v.split(/[،,]/).map(x => x.trim()).filter(Boolean);
       S.meta.categories = { out: split(s('#set-cat-out').value), in: split(s('#set-cat-in').value) };
       S.saveMeta(); App.toast('✅ حُفظت الفئات');
+    };
+    const syncEnable = root.querySelector('[data-action="sync-enable"]');
+    if (syncEnable) syncEnable.onclick = async () => {
+      const key = await SyncModule.enableNew();
+      App.toast('✅ فُعّلت المزامنة'); App.render();
+      setTimeout(() => {
+        const box = document.querySelector('#sync-key-box');
+        if (box) { box.classList.remove('hidden');
+          box.innerHTML = '<div class="okbox"><b>احفظ مفتاحك الآن:</b><br><code class="num" style="font-size:13px;word-break:break-all">' + V.esc(key) + '</code><br><button class="btn btn-gray" style="width:auto;padding:6px 14px;min-height:36px;margin-top:6px" data-action="sync-copy">نسخ المفتاح</button></div>';
+          const cp = document.querySelector('[data-action="sync-copy"]');
+          if (cp) cp.onclick = () => { navigator.clipboard.writeText(key); App.toast('تم النسخ'); };
+        }
+      }, 60);
+    };
+    const syncLink = root.querySelector('[data-action="sync-link"]');
+    if (syncLink) syncLink.onclick = async () => {
+      const k = (s('#sync-link-key').value || '').trim();
+      if (k.length < 16) { alert('المفتاح قصير أو غير صحيح'); return; }
+      if (!confirm('الربط يسحب قيود الجهاز الآخر لهذا الجهاز ويدمجها بالمعرّف. متابعة؟')) return;
+      const ok = await SyncModule.linkExisting(k);
+      App.toast(ok ? '✅ تم الربط والمزامنة' : '⚠️ تم الربط، لكن تعذّرت المزامنة الآن');
+      App.render();
+    };
+    const syncShow = root.querySelector('[data-action="sync-show-key"]');
+    if (syncShow) syncShow.onclick = () => {
+      const box = document.querySelector('#sync-key-box');
+      box.classList.toggle('hidden');
+      if (!box.classList.contains('hidden')) {
+        const key = SyncModule.cfg().key;
+        box.innerHTML = '<div class="okbox"><code class="num" style="font-size:13px;word-break:break-all">' + V.esc(key) + '</code><br><button class="btn btn-gray" style="width:auto;padding:6px 14px;min-height:36px;margin-top:6px" data-action="sync-copy">نسخ المفتاح</button></div>';
+        box.querySelector('[data-action="sync-copy"]').onclick = () => { navigator.clipboard.writeText(key); App.toast('تم النسخ'); };
+      }
+    };
+    const syncNowBtn = root.querySelector('[data-action="sync-now"]');
+    if (syncNowBtn) syncNowBtn.onclick = async () => {
+      App.toast('جاري المزامنة…');
+      const ok = await SyncModule.syncNow();
+      App.toast(ok ? '✅ تمت المزامنة' : '⚠️ تعذّرت المزامنة — ' + (SyncModule._lastError || ''));
+      App.render();
+    };
+    const syncDisable = root.querySelector('[data-action="sync-disable"]');
+    if (syncDisable) syncDisable.onclick = async () => {
+      if (!confirm('إيقاف المزامنة على هذا الجهاز؟ بياناتك المحلية تبقى كما هي.')) return;
+      await SyncModule.disable(); App.toast('أُوقفت المزامنة'); App.render();
     };
     root.querySelector('[data-action="add-account"]').onclick = () => this.accountForm();
     root.querySelector('[data-action="add-partner"]').onclick = () => this.partnerForm();

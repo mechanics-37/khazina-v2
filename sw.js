@@ -1,10 +1,11 @@
 /* خزينة الشركاء v2 — عامل الخدمة: عمل كامل دون إنترنت */
 'use strict';
-const CACHE = 'khazina-v2-3';
+const CACHE = 'khazina-v2-4';
 const ASSETS = [
   './', './index.html', './manifest.webmanifest',
   './assets/css/app.css', './assets/css/fonts.css',
-  './assets/js/db.js', './assets/js/model.js', './assets/js/store.js', './assets/js/views.js', './assets/js/app.js',
+  './assets/js/db.js', './assets/js/model.js', './assets/js/store.js', './assets/js/views.js', './assets/js/sync.js',
+  'assets/js/app.js',
   './assets/lib/chart.umd.min.js', './assets/lib/xlsx.full.min.js',
   './assets/icons/icon.svg', './assets/icons/icon-180.png', './assets/icons/icon-192.png', './assets/icons/icon-512.png',
   './assets/fonts/tajawal-400-arabic.woff2', './assets/fonts/tajawal-400-latin.woff2',
