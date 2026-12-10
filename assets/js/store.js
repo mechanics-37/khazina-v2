@@ -1,7 +1,7 @@
 /* خزينة الشركاء v2 — المخزن: حالة + عمليات + تقارير + نسخ احتياطي */
 'use strict';
 const Store = {
-  accounts: [], partners: [], txns: [], meta: {}, bal: null,
+  accounts: [], partners: [], txns: [], pending: [], meta: {}, bal: null,
   selectedAccount: 'all', currentView: 'home',
 
   async init() {
@@ -9,6 +9,7 @@ const Store = {
     this.accounts = await dbAll('accounts');
     this.partners = await dbAll('partners');
     this.txns = await dbAll('txns');
+    this.pending = await dbAll('pending');
     this.meta = (await kvGet('meta')) || { currency: 'ج.س', darkMode: true, pinEnabled: false, pinHash: '' };
     if (!this.meta.currency) this.meta.currency = 'ج.س';
     this.recompute();
@@ -50,6 +51,27 @@ const Store = {
   },
   async addAccount(a) { await dbPut('accounts', a); this.accounts.push(a); this.recompute(); return a; },
   async updateAccount(a) { await dbPut('accounts', a); const i = this.accounts.findIndex(x => x.id === a.id); if (i >= 0) this.accounts[i] = a; this.recompute(); },
+  /* ---- صندوق الالتقاط: عمليات معلّقة خارج الدفتر، لا تمس الأرصدة ---- */
+  async addPending(o) {
+    const p = { id: 'pd_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      amount: o.amount, partnerId: o.partnerId || '', accountId: o.accountId || '',
+      dir: o.dir || 'out', createdAt: new Date().toISOString(), status: 'open',
+      completedTxnId: null, cancelledAt: null, cancelReason: '' };
+    await dbPut('pending', p); this.pending.push(p); return p;
+  },
+  async completePending(id, txnId) {
+    const p = this.pending.find(x => x.id === id); if (!p) return;
+    p.status = 'done'; p.completedTxnId = txnId; p.doneAt = new Date().toISOString();
+    await dbPut('pending', p);
+  },
+  async cancelPending(id, reason) {
+    const p = this.pending.find(x => x.id === id); if (!p) return;
+    /* الإلغاء أيضاً حدث مسجّل — لا حذف صامت */
+    p.status = 'cancelled'; p.cancelledAt = new Date().toISOString(); p.cancelReason = reason || '';
+    await dbPut('pending', p);
+  },
+  openPending() { return this.pending.filter(p => p.status === 'open'); },
+
   async addPartner(p) { await dbPut('partners', p); this.partners.push(p); this.recompute(); return p; },
   async updatePartner(p) { await dbPut('partners', p); const i = this.partners.findIndex(x => x.id === p.id); if (i >= 0) this.partners[i] = p; this.recompute(); },
 

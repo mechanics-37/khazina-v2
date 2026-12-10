@@ -28,6 +28,19 @@ const V = {
       <div class="total-box"><div class="lbl">الفعلي بالبنوك</div><div class="val blue num">${S.fmt(totalActual)}</div></div>
       <div class="total-box"><div class="lbl">غير مفسّر</div><div class="val ${totalUnexp ? 'amber' : 'muted'} num">${S.fmt(totalUnexp)}</div></div>
     </div>`;
+    const open = S.openPending();
+    if (open.length) {
+      h += `<div class="card" style="border-color:var(--amber)"><div class="row">
+        <h3 style="font-size:14px;font-weight:800;color:var(--amber)">📥 عمليات معلّقة (${open.length})</h3></div>
+        <p class="small muted" style="margin-bottom:6px">لا تدخل الأرصدة ولا التقارير حتى تُكملها.</p>
+        ${open.map(p => `<div class="partner-row">
+          <div class="p-info"><div class="p-name">${V.esc(p.partnerId ? S.partnerName(p.partnerId) : 'بدون شريك')}</div>
+          <div class="small muted">${p.dir === 'in' ? 'وارد' : 'صرف'} · ${V.esc((p.createdAt || '').slice(0, 16).replace('T', ' '))}</div></div>
+          <div class="num" style="font-weight:800">${S.fmt(p.amount)}</div>
+          <button class="chip" style="color:var(--green)" data-complete-pending="${p.id}">إكمال</button>
+          <button class="chip" style="color:var(--red)" data-cancel-pending="${p.id}">إلغاء</button>
+        </div>`).join('')}</div>`;
+    }
     h += '<h2>الحسابات</h2>';
     accs.forEach(a => {
       const x = b.accounts[a.id];
@@ -172,6 +185,7 @@ const V = {
     if (f.err) h += `<div class="err">${V.esc(f.err)}</div>`;
     if (f.okMsg) h += `<div class="okbox">${V.esc(f.okMsg)}</div>`;
     h += `<button class="btn btn-green" data-action="save-entry">${f.editOf ? 'حفظ التعديل' : 'حفظ القيد'}</button>`;
+    if (!f.editOf && f.mtype === 'entry') h += `<button class="btn btn-gray" data-action="quick-capture" style="margin-top:8px;font-size:14px">📥 سجّلها بسرعة وأكمّلها لاحقاً (مبلغ + شريك فقط)</button>`;
     return h;
   },
   preview() {
@@ -298,8 +312,9 @@ const V = {
         await S.editTxn(f.editOf, { make, _editReason: f._editReason || '' });
         App.toast('✏️ تم التعديل (الأصل محفوظ في السجل)');
       } else {
-        await S.addTxn(make(S.nextSeq()));
-        App.toast('✅ تم حفظ القيد');
+        const saved = await S.addTxn(make(S.nextSeq()));
+        if (f.pendingOf) { await S.completePending(f.pendingOf, saved.id); App.toast('✅ اكتملت العملية المعلّقة'); }
+        else App.toast('✅ تم حفظ القيد');
       }
       /* قيم لاصقة: تبقى للقيد التالي */
       S.meta.lastEntry = { dir: f.dir, accountId: f.accountId, owner: f.owner, partnerId: f.partnerId, category: f.category };
@@ -612,6 +627,31 @@ const V = {
   },
 
   bindCommon(root) {
+    root.querySelectorAll('[data-action="quick-capture"]').forEach(b => b.onclick = async () => {
+      const f = V.ef, S = Store;
+      const amt = parseFloat(String(f.amount).replace(/,/g, ''));
+      if (!amt || amt <= 0) { f.err = 'أدخل المبلغ أولاً'; App.render(); return; }
+      if (!f.partnerId) { f.err = 'اختر الشريك'; App.render(); return; }
+      await S.addPending({ amount: amt, partnerId: f.partnerId, accountId: f.accountId, dir: f.dir });
+      App.toast('📥 سُجّلت معلّقة — أكمّلها من الرئيسية');
+      V.ef = null; App.go('home');
+    });
+    root.querySelectorAll('[data-complete-pending]').forEach(b => b.onclick = () => {
+      const p = Store.pending.find(x => x.id === b.dataset.completePending); if (!p) return;
+      V.ef = {
+        mtype: 'entry', dir: p.dir || 'out', accountId: p.accountId || (Store.accounts[0] ? Store.accounts[0].id : ''),
+        owner: 't', partnerId: p.partnerId || '', toAccount: '', fromPartner: '', toPartner: '', convDir: 't2p',
+        amount: String(p.amount), category: '', refNo: '', comment: '', reason: '',
+        date: new Date().toISOString().slice(0, 10), err: '', okMsg: '', editOf: null, pendingOf: p.id
+      };
+      App.go('entry');
+    });
+    root.querySelectorAll('[data-cancel-pending]').forEach(b => b.onclick = async () => {
+      const reason = prompt('سبب إلغاء العملية المعلّقة (يُسجّل):', '');
+      if (reason === null) return;
+      await Store.cancelPending(b.dataset.cancelPending, reason);
+      App.toast('🚫 أُلغيت المعلّقة (مسجّلة)'); App.render();
+    });
     root.querySelectorAll('[data-action="whatsapp"]').forEach(b => b.onclick = () => Store.openWhatsApp());
     root.querySelectorAll('[data-action="xlsx"]').forEach(b => b.onclick = () => Store.exportXlsx());
     root.querySelectorAll('[data-action="backup"]').forEach(b => b.onclick = () => Store.backup());

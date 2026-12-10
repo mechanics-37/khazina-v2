@@ -1,6 +1,6 @@
 /* خزينة الشركاء v2 — طبقة IndexedDB: قيود ذرّية ثنائية الجانب */
 'use strict';
-const DB_NAME = 'khazina-v2', DB_VER = 1;
+const DB_NAME = 'khazina-v2', DB_VER = 2;
 let _db = null;
 function openDB() {
   return new Promise((res, rej) => {
@@ -11,6 +11,7 @@ function openDB() {
       if (!d.objectStoreNames.contains('accounts')) d.createObjectStore('accounts', { keyPath: 'id' });
       if (!d.objectStoreNames.contains('partners')) d.createObjectStore('partners', { keyPath: 'id' });
       if (!d.objectStoreNames.contains('txns')) d.createObjectStore('txns', { keyPath: 'id' });
+      if (!d.objectStoreNames.contains('pending')) d.createObjectStore('pending', { keyPath: 'id' });
     };
     r.onsuccess = e => { _db = e.target.result; res(_db); };
     r.onerror = () => rej(r.error);
@@ -41,17 +42,18 @@ async function dbDump() {
   return {
     schema: 2, exportedAt: new Date().toISOString(),
     accounts: await dbAll('accounts'), partners: await dbAll('partners'),
-    txns: await dbAll('txns'), meta: (await kvGet('meta')) || null
+    txns: await dbAll('txns'), pending: await dbAll('pending'), meta: (await kvGet('meta')) || null
   };
 }
 async function dbRestore(dump) {
   if (!dump || dump.schema !== 2 || !Array.isArray(dump.txns)) throw new Error('نسخة غير صالحة');
-  await dbAtomic(['kv', 'accounts', 'partners', 'txns'], t => {
+  await dbAtomic(['kv', 'accounts', 'partners', 'txns', 'pending'], t => {
     t.objectStore('accounts').clear(); t.objectStore('partners').clear();
-    t.objectStore('txns').clear(); t.objectStore('kv').clear();
+    t.objectStore('txns').clear(); t.objectStore('kv').clear(); t.objectStore('pending').clear();
     dump.accounts.forEach(a => t.objectStore('accounts').put(a));
     dump.partners.forEach(p => t.objectStore('partners').put(p));
     dump.txns.forEach(x => t.objectStore('txns').put(x));
+    (dump.pending || []).forEach(x => t.objectStore('pending').put(x));
     if (dump.meta) t.objectStore('kv').put(dump.meta, 'meta');
   });
 }
