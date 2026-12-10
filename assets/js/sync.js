@@ -28,19 +28,46 @@ const SyncModule = {
     this._pushTimer = setTimeout(() => this.syncNow(), 3000);
   },
 
+  /* بصمة محتوى — تتغير مع أي تعديل فتُدفع نسخة جديدة من الكيان */
+  _stamp(o) {
+    const j = JSON.stringify(o); let h = 0;
+    for (let i = 0; i < j.length; i++) h = ((h << 5) - h + j.charCodeAt(i)) | 0;
+    return (h >>> 0).toString(36);
+  },
+  _entityEvents(c) {
+    if (!c.pushedEnt) c.pushedEnt = {};
+    const evs = [];
+    Store.accounts.forEach(a => {
+      const st = this._stamp(a), key = 'acct:' + a.id;
+      if (c.pushedEnt[key] !== st) { evs.push({ id: key + ':' + st, account: a }); }
+    });
+    Store.partners.forEach(pn => {
+      const st = this._stamp(pn), key = 'ptn:' + pn.id;
+      if (c.pushedEnt[key] !== st) { evs.push({ id: key + ':' + st, partner: pn }); }
+    });
+    return evs;
+  },
+  _markEntitiesPushed(c) {
+    if (!c.pushedEnt) c.pushedEnt = {};
+    Store.accounts.forEach(a => { c.pushedEnt['acct:' + a.id] = this._stamp(a); });
+    Store.partners.forEach(pn => { c.pushedEnt['ptn:' + pn.id] = this._stamp(pn); });
+  },
+
   async syncNow() {
     const c = this.cfg();
     if (!c.enabled || this._syncing || !navigator.onLine) return false;
     this._syncing = true; this._lastError = '';
     try {
-      /* 1) ادفع الأحداث المحلية غير المؤكدة */
-      const unpushed = Store.txns.filter(t => !c.pushedIds[t.id]).map(t => ({ id: t.id, txn: t }));
+      /* 1) ادفع الأحداث المحلية غير المؤكدة (قيود + كيانات معدّلة) */
+      const unpushed = Store.txns.filter(t => !c.pushedIds[t.id]).map(t => ({ id: t.id, txn: t }))
+        .concat(this._entityEvents(c));
       if (unpushed.length) {
         const res = await fetch(this.BASE + '/e', { method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ key: c.key, events: unpushed }) });
         if (!res.ok) throw new Error('push HTTP ' + res.status);
         await res.json();
-        unpushed.forEach(e => { c.pushedIds[e.id] = 1; });
+        unpushed.forEach(e => { if (e.txn) c.pushedIds[e.id] = 1; });
+        this._markEntitiesPushed(c);
         await Store.saveMeta();
       }
       /* 2) اسحب الأحداث الناقصة */
@@ -49,8 +76,26 @@ const SyncModule = {
       const gj = await gr.json();
       const have = {}; Store.txns.forEach(t => { have[t.id] = 1; });
       let added = 0;
+      /* كيانات واردة: طبّق الأحدث بصمة لكل معرّف */
+      const seenEnt = {};
+      const applyEnt = async (kind, obj) => {
+        const key = kind + ':' + obj.id, st = this._stamp(obj);
+        if (seenEnt[key] && seenEnt[key] === st) return;
+        seenEnt[key] = st;
+        const cur = (kind === 'acct' ? Store.accounts : Store.partners).find(x => x.id === obj.id);
+        if (cur && this._stamp(cur) === st) return;
+        if (!c.pushedEnt) c.pushedEnt = {};
+        c.pushedEnt[key] = st;
+        await dbPut(kind === 'acct' ? 'accounts' : 'partners', obj);
+        if (cur) Object.assign(cur, obj);
+        else (kind === 'acct' ? Store.accounts : Store.partners).push(obj);
+        added++;
+      };
       for (const ev of (gj.events || [])) {
-        const t = ev.data && ev.data.txn;
+        const d = ev.data || {};
+        if (d.account && d.account.id) { await applyEnt('acct', d.account); continue; }
+        if (d.partner && d.partner.id) { await applyEnt('ptn', d.partner); continue; }
+        const t = d.txn;
         if (t && t.id && !have[t.id]) {
           const clean = Object.assign({}, t); delete clean._editReason;
           await dbPut('txns', clean);
@@ -87,6 +132,7 @@ const SyncModule = {
     const c = this.cfg();
     c.key = key.trim(); c.enabled = true; c.lastSeq = 0; c.pushedIds = {}; c.lastSyncAt = null;
     Store.txns.forEach(t => { c.pushedIds[t.id] = 1; });
+    this._markEntitiesPushed(c);
     await Store.saveMeta();
     return this.syncNow();
   },

@@ -50,8 +50,8 @@ const Store = {
     while (list.length > 3) list.pop();
     await kvSet('autoBackups', list);
   },
-  async addAccount(a) { await dbPut('accounts', a); this.accounts.push(a); this.recompute(); return a; },
-  async updateAccount(a) { await dbPut('accounts', a); const i = this.accounts.findIndex(x => x.id === a.id); if (i >= 0) this.accounts[i] = a; this.recompute(); },
+  async addAccount(a) { await dbPut('accounts', a); this.accounts.push(a); this.recompute(); if (window.SyncModule) SyncModule.notifyChange(); return a; },
+  async updateAccount(a) { await dbPut('accounts', a); const i = this.accounts.findIndex(x => x.id === a.id); if (i >= 0) this.accounts[i] = a; this.recompute(); if (window.SyncModule) SyncModule.notifyChange(); },
   /* ---- صندوق الالتقاط: عمليات معلّقة خارج الدفتر، لا تمس الأرصدة ---- */
   async addPending(o) {
     const p = { id: 'pd_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
@@ -100,8 +100,8 @@ const Store = {
     return snap;
   },
 
-  async addPartner(p) { await dbPut('partners', p); this.partners.push(p); this.recompute(); return p; },
-  async updatePartner(p) { await dbPut('partners', p); const i = this.partners.findIndex(x => x.id === p.id); if (i >= 0) this.partners[i] = p; this.recompute(); },
+  async addPartner(p) { await dbPut('partners', p); this.partners.push(p); this.recompute(); if (window.SyncModule) SyncModule.notifyChange(); return p; },
+  async updatePartner(p) { await dbPut('partners', p); const i = this.partners.findIndex(x => x.id === p.id); if (i >= 0) this.partners[i] = p; this.recompute(); if (window.SyncModule) SyncModule.notifyChange(); },
 
   /* ---- استيراد من النسخة الحالية (نفس الأصل) أو ملف قديم ---- */
   detectV1() {
