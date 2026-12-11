@@ -55,7 +55,12 @@ const SyncModule = {
 
   async syncNow() {
     const c = this.cfg();
-    if (!c.enabled || this._syncing || !navigator.onLine) return false;
+    if (!c.enabled || !navigator.onLine) return false;
+    /* تزامن جارٍ: لا نُسقط الطلب — نعيد الجدولة بعده */
+    if (this._syncing) {
+      if (!this._queued) { this._queued = true; setTimeout(() => { this._queued = false; this.syncNow(); }, 4000); }
+      return false;
+    }
     this._syncing = true; this._lastError = '';
     try {
       /* 1) ادفع الأحداث المحلية غير المؤكدة (قيود + كيانات معدّلة) */
